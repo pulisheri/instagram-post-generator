@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from typing import List
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -206,7 +206,8 @@ class MainWindow(QMainWindow):
 
         # Word limit baseline
         self.base_words_spin = QSpinBox()
-        self.base_words_spin.setRange(10, 120)
+        # Allow much denser slides when desired (e.g. 200+ words).
+        self.base_words_spin.setRange(50, 260)
         form_layout.addRow("Max words / slide", self.base_words_spin)
 
         # Reset button
@@ -258,6 +259,7 @@ class MainWindow(QMainWindow):
 
         self._bg_color.setHsl(h, s, l, a)
         self._update_bg_preview()
+        self._on_design_changed()
 
     def _update_bg_preview(self) -> None:
         r = self._bg_color.red()
@@ -276,6 +278,7 @@ class MainWindow(QMainWindow):
         self._bg_color = color
         self._sync_sliders_from_color()
         self._update_bg_preview()
+        self._on_design_changed()
 
     def _reset_design_defaults(self) -> None:
         # Match previous hard-coded defaults as closely as possible.
@@ -301,7 +304,26 @@ class MainWindow(QMainWindow):
         self.margin_top_spin.setValue(120)
 
         # Baseline word limit approximating existing character limits.
-        self.base_words_spin.setValue(40)
+        self.base_words_spin.setValue(60)
+
+        # Make controls friendlier with clearer defaults.
+        self.title_size_spin.setSingleStep(4)
+        self.body_size_spin.setSingleStep(2)
+        self.title_line_height_spin.setRange(0.9, 2.0)
+        self.body_line_height_spin.setRange(1.0, 2.0)
+        self.paragraph_spacing_spin.setRange(0.0, 2.0)
+
+        # Connect design controls to live preview updates.
+        self.title_font_combo.currentIndexChanged.connect(self._on_design_changed)
+        self.body_font_combo.currentIndexChanged.connect(self._on_design_changed)
+        self.title_size_spin.valueChanged.connect(self._on_design_changed)
+        self.body_size_spin.valueChanged.connect(self._on_design_changed)
+        self.title_line_height_spin.valueChanged.connect(self._on_design_changed)
+        self.body_line_height_spin.valueChanged.connect(self._on_design_changed)
+        self.paragraph_spacing_spin.valueChanged.connect(self._on_design_changed)
+        self.margin_x_spin.valueChanged.connect(self._on_design_changed)
+        self.margin_top_spin.valueChanged.connect(self._on_design_changed)
+        self.base_words_spin.valueChanged.connect(self._on_design_changed)
 
     def _build_design_settings_from_ui(self) -> DesignSettings:
         r = self._bg_color.red()
@@ -329,27 +351,33 @@ class MainWindow(QMainWindow):
             base_max_words_per_slide=self.base_words_spin.value(),
         )
 
-    # Actions
+    def _on_design_changed(self) -> None:
+        """
+        React to design control changes by triggering a debounced re-render.
 
-    def open_text_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open Text File",
-            "",
-            "Text files (*.txt *.md);;All files (*.*)",
-        )
-        if not path:
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
-            self.text_edit.setPlainText(content)
-        except OSError:
-            # Silent failure is fine here for now
+        Only runs when slides already exist, so nothing happens before the
+        first Generate.
+        """
+        if not self._render_specs:
             return
 
-    def generate_slides(self) -> None:
+        if not hasattr(self, "_design_change_timer"):
+            self._design_change_timer = QTimer(self)
+            self._design_change_timer.setSingleShot(True)
+            self._design_change_timer.timeout.connect(
+                lambda: self._rebuild_slides(keep_selection=True)
+            )
+
+        self._design_change_timer.start(120)
+
+    def _rebuild_slides(self, *, keep_selection: bool) -> None:
+        """Regenerate slides from the current text and design settings."""
         raw_text = self.text_edit.toPlainText()
+        if not raw_text.strip():
+            return
+
+        previous_index = self.slide_list.currentRow() if keep_selection else 0
+
         sections = text_parser.parse_text_to_sections(raw_text)
         design = self._build_design_settings_from_ui()
         self._design_settings = design
@@ -377,13 +405,43 @@ class MainWindow(QMainWindow):
 
         self._images = render_carousel(self._render_specs)
 
+        self.slide_list.blockSignals(True)
         self.slide_list.clear()
         for idx, spec in enumerate(self._render_specs):
-            label = f"{idx + 1}: {spec.content.role.name.title()}"
+            title = spec.content.title or ""
+            if title:
+                label = f"Slide {idx + 1}: {title}"
+            else:
+                label = f"Slide {idx + 1}"
             self.slide_list.addItem(QListWidgetItem(label))
+        self.slide_list.blockSignals(False)
 
         if self._images:
-            self.slide_list.setCurrentRow(0)
+            index = min(max(previous_index, 0), len(self._images) - 1)
+            self.slide_list.setCurrentRow(index)
+            self.show_slide_at_index(index)
+
+    # Actions
+
+    def open_text_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Text File",
+            "",
+            "Text files (*.txt *.md);;All files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.text_edit.setPlainText(content)
+        except OSError:
+            # Silent failure is fine here for now
+            return
+
+    def generate_slides(self) -> None:
+        self._rebuild_slides(keep_selection=False)
 
     def show_slide_at_index(self, index: int) -> None:
         if index < 0 or index >= len(self._images):

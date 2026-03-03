@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import List
+from typing import List, Dict, Tuple
+
+from dataclasses import dataclass
 
 from PIL import Image, ImageDraw, ImageFont
 from PIL.Image import Image as PILImage
@@ -15,6 +17,16 @@ WIDOW_MIN_PREV_LINE_WORDS = 2
 WIDOW_MAX_ADJUSTMENT_STEPS = 5
 LINE_HEIGHT_MIN_FACTOR = 0.9
 LINE_HEIGHT_MAX_FACTOR = 1.6
+
+
+@dataclass
+class StyledWord:
+    text: str
+    bold: bool = False
+    italic: bool = False
+
+
+_FONT_CACHE: Dict[Tuple[str, int, bool, bool], ImageFont.ImageFont] = {}
 
 
 def _load_font(style: TextStyle) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -33,56 +45,186 @@ def _load_font(style: TextStyle) -> ImageFont.FreeTypeFont | ImageFont.ImageFont
     return ImageFont.load_default()
 
 
-def _wrap_text(
+def _load_font_variant(
+    style: TextStyle,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+) -> ImageFont.ImageFont:
+    """Load a font variant (bold/italic) when available, falling back gracefully."""
+    cache_key = (style.font_family, style.size, bold, italic)
+    if cache_key in _FONT_CACHE:
+        return _FONT_CACHE[cache_key]
+
+    # Derive candidate file names from the logical family.
+    family = style.font_family
+    candidates: list[str] = []
+    if bold and italic:
+        candidates.extend(
+            [
+                f"{family}-BoldItalic.ttf",
+                f"{family}-Bold-Italic.ttf",
+                f"{family} Bold Italic.ttf",
+            ]
+        )
+    elif bold:
+        candidates.extend(
+            [
+                f"{family}-Bold.ttf",
+                f"{family} Bold.ttf",
+            ]
+        )
+    elif italic:
+        candidates.extend(
+            [
+                f"{family}-Italic.ttf",
+                f"{family} Italic.ttf",
+            ]
+        )
+
+    # Always consider the base style as a fallback.
+    base_candidates = [
+        family,
+        "arial.ttf",
+        "Arial.ttf",
+        "Georgia.ttf",
+        "Times New Roman.ttf",
+    ]
+    candidates.extend(base_candidates)
+
+    for name in candidates:
+        try:
+            font = ImageFont.truetype(name, style.size)
+            _FONT_CACHE[cache_key] = font
+            return font
+        except OSError:
+            continue
+
+    font = ImageFont.load_default()
+    _FONT_CACHE[cache_key] = font
+    return font
+
+
+def _parse_styled_words(text: str) -> List[StyledWord]:
+    """
+    Parse a markdown-like string into styled words.
+
+    Supports:
+    - *italic*
+    - **bold**
+    - **_bold+italic_** style via nested markers (treated as bold+italic when both toggles are on).
+    """
+    words: List[StyledWord] = []
+    current = []
+    bold = False
+    italic = False
+
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+
+        if ch == "*" and nxt == "*":
+            # Toggle bold
+            if current:
+                words.append(StyledWord("".join(current), bold=bold, italic=italic))
+                current = []
+            bold = not bold
+            i += 2
+            continue
+        if ch == "*":
+            # Toggle italic
+            if current:
+                words.append(StyledWord("".join(current), bold=bold, italic=italic))
+                current = []
+            italic = not italic
+            i += 1
+            continue
+
+        if ch.isspace():
+            if current:
+                words.append(StyledWord("".join(current), bold=bold, italic=italic))
+                current = []
+            i += 1
+            continue
+
+        current.append(ch)
+        i += 1
+
+    if current:
+        words.append(StyledWord("".join(current), bold=bold, italic=italic))
+
+    return words
+
+
+def _measure_line_width(
     draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont,
+    words: List[StyledWord],
+    style: TextStyle,
+) -> int:
+    """
+    Measure line width approximately using the base font.
+
+    For wrapping we can safely ignore bold/italic width differences.
+    """
+    if not words:
+        return 0
+
+    base_font = _load_font(style)
+    text = " ".join(w.text for w in words)
+    bbox = draw.textbbox((0, 0), text, font=base_font)
+    return bbox[2] - bbox[0]
+
+
+def _wrap_words(
+    draw: ImageDraw.ImageDraw,
+    words: List[StyledWord],
+    style: TextStyle,
     max_width: int,
-) -> list[str]:
-    if not text:
+    *,
+    style_for_metrics: TextStyle,
+) -> List[List[StyledWord]]:
+    """Word-wrap styled words into lines within max_width."""
+    if not words:
         return []
 
-    words = text.split()
-    lines: list[str] = []
-    current = ""
+    lines: List[List[StyledWord]] = []
+    current: List[StyledWord] = []
 
     for word in words:
-        candidate = word if not current else current + " " + word
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        width = bbox[2] - bbox[0]
+        candidate = current + [word]
+        width = _measure_line_width(draw, candidate, style_for_metrics)
         if width <= max_width:
             current = candidate
         else:
             if current:
                 lines.append(current)
-            current = word
+            current = [word]
 
     if current:
         lines.append(current)
 
-    # Widow/orphan handling: avoid a single-word last line when possible.
+    # Simple widow/orphan fix: avoid a single-word last line when reasonable.
     if len(lines) >= 2:
         for _ in range(WIDOW_MAX_ADJUSTMENT_STEPS):
-            last_words = lines[-1].split()
-            prev_words = lines[-2].split()
-            if len(last_words) >= WIDOW_MIN_LAST_LINE_WORDS:
+            last = lines[-1]
+            prev = lines[-2]
+            if len(last) >= WIDOW_MIN_LAST_LINE_WORDS:
                 break
-            if len(prev_words) <= WIDOW_MIN_PREV_LINE_WORDS:
+            if len(prev) <= WIDOW_MIN_PREV_LINE_WORDS:
                 break
 
-            # Move one word from previous line to last line.
-            move_word = prev_words[-1]
-            prev_words = prev_words[:-1]
-            candidate_prev = " ".join(prev_words)
-            candidate_last = " ".join([move_word] + last_words)
+            move_word = prev[-1]
+            candidate_prev = prev[:-1]
+            candidate_last = [move_word] + last
 
-            # Ensure we still fit within max_width for both lines.
-            prev_bbox = draw.textbbox((0, 0), candidate_prev, font=font)
-            last_bbox = draw.textbbox((0, 0), candidate_last, font=font)
-            prev_width = prev_bbox[2] - prev_bbox[0]
-            last_width = last_bbox[2] - last_bbox[0]
-
-            if prev_width <= max_width and last_width <= max_width:
+            if (
+                _measure_line_width(draw, candidate_prev, style_for_metrics)
+                <= max_width
+                and _measure_line_width(draw, candidate_last, style_for_metrics)
+                <= max_width
+            ):
                 lines[-2] = candidate_prev
                 lines[-1] = candidate_last
             else:
@@ -106,9 +248,16 @@ def _draw_text_block(
     if not paragraphs:
         return
 
-    paragraphs_wrapped: list[list[str]] = []
+    paragraphs_wrapped: list[List[List[StyledWord]]] = []
     for para in paragraphs:
-        para_lines = _wrap_text(draw, para, font, max_width)
+        words = _parse_styled_words(para)
+        para_lines = _wrap_words(
+            draw,
+            words,
+            style,
+            max_width,
+            style_for_metrics=style,
+        )
         if para_lines:
             paragraphs_wrapped.append(para_lines)
 
@@ -136,7 +285,19 @@ def _draw_text_block(
         for line in para_lines:
             if current_y + line_height_px > y + h:
                 return
-            draw.text((x, current_y), line, font=font, fill=style.color)
+            current_x = x
+            for i, word in enumerate(line):
+                is_last = i == len(line) - 1
+                font_variant = _load_font_variant(
+                    style,
+                    bold=word.bold,
+                    italic=word.italic,
+                )
+                text = word.text if is_last else word.text + " "
+                draw.text((current_x, current_y), text, font=font_variant, fill=style.color)
+                bbox = draw.textbbox((0, 0), text, font=font_variant)
+                word_width = bbox[2] - bbox[0]
+                current_x += word_width
             current_y += line_height_px
         if idx_p < len(paragraphs_wrapped) - 1:
             current_y += paragraph_gap_px

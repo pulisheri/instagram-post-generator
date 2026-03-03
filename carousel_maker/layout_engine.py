@@ -13,13 +13,13 @@ class RoleLayoutConfig:
 
 
 ROLE_LAYOUT_CONFIG: Dict[SectionRole, RoleLayoutConfig] = {
-    # Word limits are tuned assuming a baseline of ~40 words per slide.
-    SectionRole.HOOK: RoleLayoutConfig(max_chars_per_slide=120, max_words_per_slide=24),
-    SectionRole.CONTEXT: RoleLayoutConfig(max_chars_per_slide=500, max_words_per_slide=70),
-    SectionRole.IDEA: RoleLayoutConfig(max_chars_per_slide=450, max_words_per_slide=50),
-    SectionRole.QUOTE: RoleLayoutConfig(max_chars_per_slide=260, max_words_per_slide=30),
-    SectionRole.SUMMARY: RoleLayoutConfig(max_chars_per_slide=380, max_words_per_slide=40),
-    SectionRole.CTA: RoleLayoutConfig(max_chars_per_slide=260, max_words_per_slide=28),
+    # More generous defaults so a slide can comfortably hold multiple lines.
+    SectionRole.HOOK: RoleLayoutConfig(max_chars_per_slide=1200, max_words_per_slide=80),
+    SectionRole.CONTEXT: RoleLayoutConfig(max_chars_per_slide=1200, max_words_per_slide=90),
+    SectionRole.IDEA: RoleLayoutConfig(max_chars_per_slide=1200, max_words_per_slide=80),
+    SectionRole.QUOTE: RoleLayoutConfig(max_chars_per_slide=800, max_words_per_slide=60),
+    SectionRole.SUMMARY: RoleLayoutConfig(max_chars_per_slide=1200, max_words_per_slide=80),
+    SectionRole.CTA: RoleLayoutConfig(max_chars_per_slide=800, max_words_per_slide=60),
 }
 
 

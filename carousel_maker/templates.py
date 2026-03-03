@@ -116,8 +116,9 @@ def all_templates(theme: BrandTheme, design: DesignSettings) -> List[Template]:
         name="Hook Bold",
         supported_roles=[SectionRole.HOOK],
         background_color=theme.background_color,
-        title_box=(margin_x, margin_top, inner_width, 540),
-        body_box=(margin_x, margin_top + 560, inner_width, 300),
+        # Give the hook title more vertical space so longer headlines fit.
+        title_box=(margin_x, margin_top, inner_width, 720),
+        body_box=(margin_x, margin_top + 740, inner_width, 260),
         title_style=TextStyle(
             **{**title_style.__dict__, "size": 96}
         ),
@@ -160,8 +161,8 @@ def all_templates(theme: BrandTheme, design: DesignSettings) -> List[Template]:
         name="Summary CTA",
         supported_roles=[SectionRole.SUMMARY, SectionRole.CTA],
         background_color=theme.background_color,
-        title_box=(margin_x, margin_top, inner_width, 360),
-        body_box=(margin_x, margin_top + 380, inner_width, 640),
+        title_box=(margin_x, margin_top, inner_width, 420),
+        body_box=(margin_x, margin_top + 440, inner_width, 640),
         title_style=title_style,
         body_style=body_style,
     )
