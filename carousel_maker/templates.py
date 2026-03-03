@@ -7,16 +7,20 @@ from .models import (
     Template,
     TextStyle,
     SectionRole,
+    DesignSettings,
+    Color,
+    ensure_rgba,
 )
+from .render_engine import CANVAS_WIDTH
 
 
 def default_brand_theme() -> BrandTheme:
-    # Warm editorial palette
-    background = (253, 250, 245)  # off-white
-    text_primary = (15, 15, 18)  # near-black
-    text_secondary = (90, 90, 100)
-    accent = (230, 70, 70)  # rich red
-    accent_alt = (40, 110, 210)  # cool blue
+    """Baseline theme matching the existing warm editorial look."""
+    background: Color = (253, 250, 245, 255)  # off-white
+    text_primary: Color = (15, 15, 18, 255)  # near-black
+    text_secondary: Color = (90, 90, 100, 255)
+    accent: Color = (230, 70, 70, 255)  # rich red
+    accent_alt: Color = (40, 110, 210, 255)  # cool blue
 
     return BrandTheme(
         name="Default Editorial",
@@ -28,49 +32,85 @@ def default_brand_theme() -> BrandTheme:
     )
 
 
-def _make_text_styles(theme: BrandTheme):
+def build_theme_from_design(design: DesignSettings) -> BrandTheme:
+    """
+    Build a BrandTheme from global design settings.
+
+    Text colors are derived from background luminance to keep contrast readable.
+    """
+    bg = ensure_rgba(design.background_color)
+    r, g, b, a = bg
+
+    # Relative luminance approximation
+    luminance = 0.2126 * (r / 255.0) + 0.7152 * (g / 255.0) + 0.0722 * (b / 255.0)
+    if luminance > 0.6:
+        # Light background -> dark text
+        primary: Color = (15, 15, 18, a)
+        secondary: Color = (90, 90, 100, a)
+    else:
+        # Dark background -> light text
+        primary = (245, 245, 248, a)
+        secondary = (200, 200, 210, a)
+
+    # Simple accent colors that work on both light and dark backgrounds.
+    # Keep them opaque for clarity.
+    accent: Color = (230, 70, 70, 255)
+    accent_alt: Color = (40, 110, 210, 255)
+
+    return BrandTheme(
+        name="Custom From UI",
+        background_color=bg,
+        primary_text_color=primary,
+        secondary_text_color=secondary,
+        accent_color=accent,
+        accent_alt_color=accent_alt,
+    )
+
+
+def _make_text_styles(theme: BrandTheme, design: DesignSettings):
     title_style = TextStyle(
         name="title",
-        font_family="Georgia",  # resolved by render engine
-        size=80,
-        line_height=1.1,
+        font_family=design.title_font_family,  # resolved by render engine
+        size=design.title_font_size,
+        line_height=design.title_line_height,
         color=theme.primary_text_color,
+        paragraph_spacing=0.0,
     )
     body_style = TextStyle(
         name="body",
-        font_family="Arial",
-        size=40,
-        line_height=1.3,
+        font_family=design.body_font_family,
+        size=design.body_font_size,
+        line_height=design.body_line_height,
         color=theme.primary_text_color,
+        paragraph_spacing=design.paragraph_spacing,
     )
     quote_style = TextStyle(
         name="quote",
-        font_family="Georgia",
-        size=60,
-        line_height=1.2,
+        font_family=design.title_font_family,
+        size=int(design.title_font_size * 0.8),
+        line_height=max(design.title_line_height, 1.1),
         color=theme.primary_text_color,
+        paragraph_spacing=design.paragraph_spacing,
     )
     small_style = TextStyle(
         name="small",
-        font_family="Arial",
-        size=32,
-        line_height=1.3,
+        font_family=design.body_font_family,
+        size=max(int(design.body_font_size * 0.8), 16),
+        line_height=design.body_line_height,
         color=theme.secondary_text_color,
+        paragraph_spacing=design.paragraph_spacing,
     )
     return title_style, body_style, quote_style, small_style
 
 
-def all_templates(theme: BrandTheme | None = None) -> List[Template]:
-    """Return the set of magazine-style templates."""
-    if theme is None:
-        theme = default_brand_theme()
+def all_templates(theme: BrandTheme, design: DesignSettings) -> List[Template]:
+    """Return the set of magazine-style templates based on the given design."""
+    title_style, body_style, quote_style, small_style = _make_text_styles(theme, design)
 
-    title_style, body_style, quote_style, small_style = _make_text_styles(theme)
-
-    # Canvas: 1080x1350, with margins
-    margin_x = 96
-    margin_top = 120
-    inner_width = 1080 - 2 * margin_x
+    # Canvas: 1080x1350, with configurable margins
+    margin_x = design.margin_x
+    margin_top = design.margin_top
+    inner_width = CANVAS_WIDTH - 2 * margin_x
 
     hook_template = Template(
         name="Hook Bold",
@@ -135,11 +175,15 @@ def all_templates(theme: BrandTheme | None = None) -> List[Template]:
     ]
 
 
-def pick_template_for_role(role: SectionRole, theme: BrandTheme | None = None) -> Template:
+def pick_template_for_role(
+    role: SectionRole,
+    theme: BrandTheme,
+    design: DesignSettings,
+) -> Template:
     """Pick a reasonable template for a given section role."""
-    for template in all_templates(theme):
+    for template in all_templates(theme, design):
         if role in template.supported_roles:
             return template
     # Fallback: first template
-    return all_templates(theme)[0]
+    return all_templates(theme, design)[0]
 

@@ -9,19 +9,25 @@ from .models import Section, SectionRole, SlideContent
 @dataclass
 class RoleLayoutConfig:
     max_chars_per_slide: int
+    max_words_per_slide: int | None = None
 
 
 ROLE_LAYOUT_CONFIG: Dict[SectionRole, RoleLayoutConfig] = {
-    SectionRole.HOOK: RoleLayoutConfig(max_chars_per_slide=120),
-    SectionRole.CONTEXT: RoleLayoutConfig(max_chars_per_slide=500),
-    SectionRole.IDEA: RoleLayoutConfig(max_chars_per_slide=450),
-    SectionRole.QUOTE: RoleLayoutConfig(max_chars_per_slide=260),
-    SectionRole.SUMMARY: RoleLayoutConfig(max_chars_per_slide=380),
-    SectionRole.CTA: RoleLayoutConfig(max_chars_per_slide=260),
+    # Word limits are tuned assuming a baseline of ~40 words per slide.
+    SectionRole.HOOK: RoleLayoutConfig(max_chars_per_slide=120, max_words_per_slide=24),
+    SectionRole.CONTEXT: RoleLayoutConfig(max_chars_per_slide=500, max_words_per_slide=70),
+    SectionRole.IDEA: RoleLayoutConfig(max_chars_per_slide=450, max_words_per_slide=50),
+    SectionRole.QUOTE: RoleLayoutConfig(max_chars_per_slide=260, max_words_per_slide=30),
+    SectionRole.SUMMARY: RoleLayoutConfig(max_chars_per_slide=380, max_words_per_slide=40),
+    SectionRole.CTA: RoleLayoutConfig(max_chars_per_slide=260, max_words_per_slide=28),
 }
 
 
-def _split_body_into_chunks(body: str, max_chars: int) -> List[str]:
+def _split_body_into_chunks(
+    body: str,
+    max_chars: int,
+    max_words: int | None = None,
+) -> List[str]:
     """
     Split a body string into chunks that fit within max_chars.
 
@@ -38,6 +44,9 @@ def _split_body_into_chunks(body: str, max_chars: int) -> List[str]:
     paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
     current = ""
 
+    def word_count(text: str) -> int:
+        return len(text.split())
+
     def flush_current():
         nonlocal current
         if current:
@@ -47,11 +56,11 @@ def _split_body_into_chunks(body: str, max_chars: int) -> List[str]:
     for para in paragraphs:
         para = para.strip()
         if len(para) <= max_chars:
-            if len(current) + len(para) + 2 <= max_chars:
-                if current:
-                    current += "\n\n" + para
-                else:
-                    current = para
+            candidate = para if not current else current + "\n\n" + para
+            if len(candidate) <= max_chars and (
+                max_words is None or word_count(candidate) <= max_words
+            ):
+                current = candidate
             else:
                 flush_current()
                 current = para
@@ -60,8 +69,11 @@ def _split_body_into_chunks(body: str, max_chars: int) -> List[str]:
             sentences = [s.strip() for s in _split_into_sentences(para) if s.strip()]
             for sent in sentences:
                 if len(sent) <= max_chars:
-                    if len(current) + len(sent) + 1 <= max_chars:
-                        current = (current + " " + sent).strip()
+                    candidate = (current + " " + sent).strip() if current else sent
+                    if len(candidate) <= max_chars and (
+                        max_words is None or word_count(candidate) <= max_words
+                    ):
+                        current = candidate
                     else:
                         flush_current()
                         current = sent
@@ -88,7 +100,10 @@ def _split_into_sentences(text: str) -> List[str]:
     return parts
 
 
-def sections_to_slide_contents(sections: List[Section]) -> List[SlideContent]:
+def sections_to_slide_contents(
+    sections: List[Section],
+    base_max_words_per_slide: int | None = None,
+) -> List[SlideContent]:
     """
     Convert logical sections into slide-sized chunks of text.
 
@@ -98,8 +113,21 @@ def sections_to_slide_contents(sections: List[Section]) -> List[SlideContent]:
     index = 0
 
     for section in sections:
-        config = ROLE_LAYOUT_CONFIG.get(section.role, ROLE_LAYOUT_CONFIG[SectionRole.IDEA])
+        config = ROLE_LAYOUT_CONFIG.get(
+            section.role,
+            ROLE_LAYOUT_CONFIG[SectionRole.IDEA],
+        )
         max_chars = config.max_chars_per_slide
+        max_words = config.max_words_per_slide
+
+        if base_max_words_per_slide is not None:
+            if max_words is None:
+                max_words = base_max_words_per_slide
+            else:
+                # Scale per-role word limit relative to a 40-word baseline.
+                baseline = 40
+                factor = max_words / baseline
+                max_words = max(5, int(base_max_words_per_slide * factor))
 
         heading = section.heading or ""
         body = section.body or ""
@@ -117,7 +145,11 @@ def sections_to_slide_contents(sections: List[Section]) -> List[SlideContent]:
         if not combined:
             continue
 
-        chunks = _split_body_into_chunks(combined, max_chars=max_chars)
+        chunks = _split_body_into_chunks(
+            combined,
+            max_chars=max_chars,
+            max_words=max_words,
+        )
 
         for i, chunk in enumerate(chunks):
             # For multi-slide sections, repeat heading on each slide for clarity.

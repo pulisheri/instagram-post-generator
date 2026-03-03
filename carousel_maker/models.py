@@ -33,7 +33,7 @@ class SlideContent:
     index: int  # 0-based index within the carousel
 
 
-Color = Tuple[int, int, int]  # RGB
+Color = Tuple[int, int, int, int]  # RGBA
 Rect = Tuple[int, int, int, int]  # x, y, width, height
 
 
@@ -44,6 +44,9 @@ class TextStyle:
     size: int
     line_height: float  # multiplier
     color: Color
+    # Additional spacing between paragraphs, expressed as a multiple of the
+    # base line height. A value of 0.0 means no extra gap.
+    paragraph_spacing: float = 0.0
 
 
 @dataclass
@@ -74,4 +77,33 @@ class SlideRenderSpec:
     content: SlideContent
     template: Template
     theme: BrandTheme
+
+
+@dataclass
+class DesignSettings:
+    """Global design configuration for a carousel."""
+
+    background_color: Color
+    title_font_family: str
+    body_font_family: str
+    title_font_size: int
+    body_font_size: int
+    title_line_height: float
+    body_line_height: float
+    paragraph_spacing: float
+    margin_x: int
+    margin_top: int
+    base_max_words_per_slide: int
+
+
+def ensure_rgba(color: Tuple[int, int, int] | Color) -> Color:
+    """
+    Normalize a 3-tuple RGB or 4-tuple RGBA into a 4-tuple RGBA.
+
+    This keeps backward compatibility with any existing RGB usages.
+    """
+    if len(color) == 4:
+        return color  # type: ignore[return-value]
+    r, g, b = color  # type: ignore[misc]
+    return (r, g, b, 255)
 

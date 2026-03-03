@@ -4,7 +4,7 @@ import os
 from typing import List
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QColor
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -16,6 +16,13 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
     QHBoxLayout,
+    QGroupBox,
+    QFormLayout,
+    QSlider,
+    QComboBox,
+    QSpinBox,
+    QDoubleSpinBox,
+    QColorDialog,
     QWidget,
     QSplitter,
 )
@@ -23,7 +30,7 @@ from PySide6.QtWidgets import (
 from PIL.ImageQt import ImageQt
 
 from . import text_parser, layout_engine, templates
-from .models import SlideRenderSpec
+from .models import SlideRenderSpec, DesignSettings
 from .render_engine import render_carousel
 
 
@@ -35,6 +42,7 @@ class MainWindow(QMainWindow):
 
         self._images: List = []
         self._render_specs: List[SlideRenderSpec] = []
+        self._design_settings: DesignSettings | None = None
 
         self._setup_ui()
 
@@ -84,6 +92,10 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(QLabel("Preview"))
         right_layout.addWidget(self.preview_label, stretch=1)
 
+        # Design panel
+        design_group = self._create_design_panel()
+        right_layout.addWidget(design_group)
+
         right_widget = QWidget()
         right_widget.setLayout(right_layout)
 
@@ -99,6 +111,223 @@ class MainWindow(QMainWindow):
         container.setLayout(container_layout)
 
         self.setCentralWidget(container)
+
+    # --- Design panel helpers -------------------------------------------------
+
+    def _create_design_panel(self) -> QGroupBox:
+        group = QGroupBox("Design")
+
+        form_layout = QFormLayout()
+
+        # Background color controls
+        self.bg_preview = QLabel()
+        self.bg_preview.setFixedSize(60, 24)
+        self.bg_preview.setFrameStyle(QLabel.Panel | QLabel.Sunken)
+
+        self.bg_pick_button = QPushButton("Pick Color…")
+        self.bg_pick_button.clicked.connect(self._pick_background_color)
+
+        bg_layout = QHBoxLayout()
+        bg_layout.addWidget(self.bg_preview)
+        bg_layout.addWidget(self.bg_pick_button)
+
+        form_layout.addRow("Background", bg_layout)
+
+        self.hue_slider = QSlider(Qt.Horizontal)
+        self.hue_slider.setRange(0, 359)
+        self.hue_slider.valueChanged.connect(self._on_hsla_slider_changed)
+        form_layout.addRow("Hue", self.hue_slider)
+
+        self.sat_slider = QSlider(Qt.Horizontal)
+        self.sat_slider.setRange(0, 255)
+        self.sat_slider.valueChanged.connect(self._on_hsla_slider_changed)
+        form_layout.addRow("Saturation", self.sat_slider)
+
+        self.light_slider = QSlider(Qt.Horizontal)
+        self.light_slider.setRange(0, 255)
+        self.light_slider.valueChanged.connect(self._on_hsla_slider_changed)
+        form_layout.addRow("Lightness", self.light_slider)
+
+        self.alpha_slider = QSlider(Qt.Horizontal)
+        self.alpha_slider.setRange(0, 255)
+        self.alpha_slider.valueChanged.connect(self._on_hsla_slider_changed)
+        form_layout.addRow("Alpha", self.alpha_slider)
+
+        # Font controls
+        self.title_font_combo = QComboBox()
+        self.body_font_combo = QComboBox()
+        common_fonts = [
+            "System Default",
+            "Georgia",
+            "Times New Roman",
+            "Arial",
+            "Helvetica",
+            "Roboto",
+        ]
+        for name in common_fonts:
+            self.title_font_combo.addItem(name)
+            self.body_font_combo.addItem(name)
+
+        self.title_size_spin = QSpinBox()
+        self.title_size_spin.setRange(40, 140)
+
+        self.body_size_spin = QSpinBox()
+        self.body_size_spin.setRange(20, 100)
+
+        self.title_line_height_spin = QDoubleSpinBox()
+        self.title_line_height_spin.setRange(0.8, 2.5)
+        self.title_line_height_spin.setSingleStep(0.05)
+
+        self.body_line_height_spin = QDoubleSpinBox()
+        self.body_line_height_spin.setRange(0.8, 2.5)
+        self.body_line_height_spin.setSingleStep(0.05)
+
+        form_layout.addRow("Title font", self.title_font_combo)
+        form_layout.addRow("Title size", self.title_size_spin)
+        form_layout.addRow("Title line height", self.title_line_height_spin)
+        form_layout.addRow("Body font", self.body_font_combo)
+        form_layout.addRow("Body size", self.body_size_spin)
+        form_layout.addRow("Body line height", self.body_line_height_spin)
+
+        # Paragraph spacing and margins
+        self.paragraph_spacing_spin = QDoubleSpinBox()
+        self.paragraph_spacing_spin.setRange(0.0, 3.0)
+        self.paragraph_spacing_spin.setSingleStep(0.1)
+
+        self.margin_x_spin = QSpinBox()
+        self.margin_x_spin.setRange(40, 200)
+
+        self.margin_top_spin = QSpinBox()
+        self.margin_top_spin.setRange(40, 300)
+
+        form_layout.addRow("Paragraph spacing", self.paragraph_spacing_spin)
+        form_layout.addRow("Horizontal margin", self.margin_x_spin)
+        form_layout.addRow("Top margin", self.margin_top_spin)
+
+        # Word limit baseline
+        self.base_words_spin = QSpinBox()
+        self.base_words_spin.setRange(10, 120)
+        form_layout.addRow("Max words / slide", self.base_words_spin)
+
+        # Reset button
+        reset_button = QPushButton("Reset to defaults")
+        reset_button.clicked.connect(self._reset_design_defaults)
+        form_layout.addRow(reset_button)
+
+        group.setLayout(form_layout)
+
+        # Initialize defaults to match existing look
+        self._bg_color = QColor(253, 250, 245, 255)
+        self._sync_sliders_from_color()
+        self._update_bg_preview()
+
+        self._reset_design_defaults()
+
+        return group
+
+    def _sync_sliders_from_color(self) -> None:
+        h = self._bg_color.hslHue()
+        s = self._bg_color.hslSaturation()
+        l = self._bg_color.lightness()
+        a = self._bg_color.alpha()
+
+        # hslHue() can return -1 for achromatic colors; clamp to 0.
+        if h < 0:
+            h = 0
+
+        self.hue_slider.blockSignals(True)
+        self.sat_slider.blockSignals(True)
+        self.light_slider.blockSignals(True)
+        self.alpha_slider.blockSignals(True)
+
+        self.hue_slider.setValue(h)
+        self.sat_slider.setValue(s)
+        self.light_slider.setValue(l)
+        self.alpha_slider.setValue(a)
+
+        self.hue_slider.blockSignals(False)
+        self.sat_slider.blockSignals(False)
+        self.light_slider.blockSignals(False)
+        self.alpha_slider.blockSignals(False)
+
+    def _on_hsla_slider_changed(self) -> None:
+        h = self.hue_slider.value()
+        s = self.sat_slider.value()
+        l = self.light_slider.value()
+        a = self.alpha_slider.value()
+
+        self._bg_color.setHsl(h, s, l, a)
+        self._update_bg_preview()
+
+    def _update_bg_preview(self) -> None:
+        r = self._bg_color.red()
+        g = self._bg_color.green()
+        b = self._bg_color.blue()
+        a = self._bg_color.alpha()
+        # Alpha in stylesheet is 0-255 as well.
+        self.bg_preview.setStyleSheet(
+            f"background-color: rgba({r}, {g}, {b}, {a}); border: 1px solid #444;"
+        )
+
+    def _pick_background_color(self) -> None:
+        color = QColorDialog.getColor(self._bg_color, self, "Pick Background Color")
+        if not color.isValid():
+            return
+        self._bg_color = color
+        self._sync_sliders_from_color()
+        self._update_bg_preview()
+
+    def _reset_design_defaults(self) -> None:
+        # Match previous hard-coded defaults as closely as possible.
+        self._bg_color = QColor(253, 250, 245, 255)
+        self._sync_sliders_from_color()
+        self._update_bg_preview()
+
+        # Fonts: Georgia for title, Arial for body.
+        def _set_combo_to_text(combo: QComboBox, text: str) -> None:
+            index = combo.findText(text)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+
+        _set_combo_to_text(self.title_font_combo, "Georgia")
+        _set_combo_to_text(self.body_font_combo, "Arial")
+
+        self.title_size_spin.setValue(80)
+        self.body_size_spin.setValue(40)
+        self.title_line_height_spin.setValue(1.1)
+        self.body_line_height_spin.setValue(1.3)
+
+        self.paragraph_spacing_spin.setValue(0.4)
+        self.margin_x_spin.setValue(96)
+        self.margin_top_spin.setValue(120)
+
+        # Baseline word limit approximating existing character limits.
+        self.base_words_spin.setValue(40)
+
+    def _build_design_settings_from_ui(self) -> DesignSettings:
+        r = self._bg_color.red()
+        g = self._bg_color.green()
+        b = self._bg_color.blue()
+        a = self._bg_color.alpha()
+
+        def _current_font(combo: QComboBox) -> str:
+            text = combo.currentText()
+            if text == "System Default" or not text:
+                return "Arial"
+            return text
+
+        return DesignSettings(
+            background_color=(r, g, b, a),
+            title_font_family=_current_font(self.title_font_combo),
+            body_font_family=_current_font(self.body_font_combo),
+            title_font_size=self.title_size_spin.value(),
+            body_font_size=self.body_size_spin.value(),
+            title_line_height=float(self.title_line_height_spin.value()),
+            body_line_height=float(self.body_line_height_spin.value()),
+            paragraph_spacing=float(self.paragraph_spacing_spin.value()),
+            margin_x=self.margin_x_spin.value(),
+            margin_top=self.margin_top_spin.value(),
+            base_max_words_per_slide=self.base_words_spin.value(),
+        )
 
     # Actions
 
@@ -122,12 +351,22 @@ class MainWindow(QMainWindow):
     def generate_slides(self) -> None:
         raw_text = self.text_edit.toPlainText()
         sections = text_parser.parse_text_to_sections(raw_text)
-        slide_contents = layout_engine.sections_to_slide_contents(sections)
+        design = self._build_design_settings_from_ui()
+        self._design_settings = design
 
-        theme = templates.default_brand_theme()
+        slide_contents = layout_engine.sections_to_slide_contents(
+            sections,
+            base_max_words_per_slide=design.base_max_words_per_slide,
+        )
+
+        theme = templates.build_theme_from_design(design)
         self._render_specs = []
         for content in slide_contents:
-            template = templates.pick_template_for_role(content.role, theme=theme)
+            template = templates.pick_template_for_role(
+                content.role,
+                theme=theme,
+                design=design,
+            )
             self._render_specs.append(
                 SlideRenderSpec(
                     content=content,
